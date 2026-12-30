@@ -77,7 +77,8 @@ let applyingHistory = false;
 let pendingBoldInput = false;
 let editorTypingGuard = false;
 let editorTypingTimer = null;
-let editorHistoryTimer = null;
+let editorHistoryTimer = null, typingRun = null;
+let historyCommitTimer = null;
 let suppressCollapsedClick = false;
 let findMatches = [];
 let findIndex = -1;
@@ -432,29 +433,52 @@ function trimHistory(h) {
   while(h.undo.length>2 && (h.undo.length>100 || size>32*1024*1024)) size-=h.undo.shift().html.length;
 }
 function ensureEditorHistory(memo = activeMemo()) {
-  const h=historyFor(memo.id);
-  if(!h.undo.length) h.undo.push(historySnapshot(memo));
+  const h=historyFor(memo.id),html=serializeEditorHtml();
+  if(!h.undo.length)h.undo.push({...historySnapshot(memo),html});
+  // A memo switched back into view has passed through the sanitizer again.
+  else if(h.undo.at(-1).html!==html && sanitizeHtml(h.undo.at(-1).html)===html)h.undo.at(-1).html=html;
+}
+function sameHistoryHtml(a,b) {
+  if(a===b)return true;
+  // Cancelling IME on the only empty line can leave Chromium's caret BR.
+  const blank=s=>s==='' || s==='<br>' || s==='<div><br></div>';
+  return blank(a) && blank(b);
 }
 function recordEditorHistory(memo = activeMemo()) {
   if(applyingHistory) return;
   const h=historyFor(memo.id), entry=historySnapshot(memo);
-  if(h.undo.at(-1)?.html !== entry.html) { h.undo.push(entry); h.redo=[]; }
+  if(!sameHistoryHtml(h.undo.at(-1)?.html,entry.html)) { h.undo.push(entry); h.redo=[]; }
   else if(entry.caret) h.undo[h.undo.length-1]=entry;
   trimHistory(h);
 }
 function editorContentHasLargeEmbed(html = memoEditor?.innerHTML || '') {
   return /<img\b|data:image\/|data:application\/pdf/i.test(String(html || ''));
 }
+function clearEditorHistoryTimer() {
+  clearTimeout(editorHistoryTimer);editorHistoryTimer=null;typingRun=null;
+}
 function scheduleEditorHistory(memo = activeMemo()) {
-  clearTimeout(editorHistoryTimer);
-  editorHistoryTimer=setTimeout(()=>recordEditorHistory(memo),350);
+  clearEditorHistoryTimer();
+  editorHistoryTimer=setTimeout(()=>{clearEditorHistoryTimer();recordEditorHistory(memo);},350);
 }
 function captureImmediateEditorHistory() {
   if (composing || compositionCommitTimer) return;
-  clearTimeout(editorHistoryTimer);
+  clearEditorHistoryTimer();
   if(editorMemoId !== activeMemo().id) return;
   activeMemo().content=serializeEditorHtml();
   recordEditorHistory();
+}
+function beforeNativeEdit(type) {
+  const sel=getSelection();
+  // Only consecutive edits of one kind, at the previous caret, share the
+  // 350ms typing group. Moving, replacing a selection or Enter splits it.
+  if(editorHistoryTimer) {
+    if(!typingRun || !sel.isCollapsed || typingRun.type!==type ||
+        typingRun.node!==sel.anchorNode || typingRun.offset!==sel.anchorOffset)captureImmediateEditorHistory();
+    return;
+  }
+  const last=historyFor(activeMemo().id).undo.at(-1);
+  if(last && sameHistoryHtml(last.html,serializeEditorHtml()))last.caret=caretSnapshot();
 }
 function commitImmediateEditorHistory() {
   captureImmediateEditorHistory();
@@ -472,35 +496,75 @@ function placeCaretAtEnd(el) {
 }
 async function applyEditorHtml(entry) {
   applyingHistory=true;
-  cancelDividerDrag();clearSelectedDivider();
-  clearSelectedImage(); savedEditorRange=null; pendingFontSize=null;
-  activeMemo().content=sanitizeHtml(entry.html);
-  memoEditor.innerHTML=activeMemo().content;
-  diagnostics.accept('history-restore');
-  refreshImageResizeHandles();
-  memoEditor.classList.toggle('empty',contentIsEmpty(activeMemo().content));
-  memoEditor.focus();
-  if(entry.caret) restoreCaret(entry.caret); else placeCaretAtEnd(memoEditor);
-  memoEditor.scrollTop=entry.scroll || 0;
-  applyingHistory=false;
-  updateCharCount(); updateFormatStates(); diagnostics.accept('history-complete');
+  try {
+    diagnostics.action('history-restore',()=>{
+      cancelDividerDrag();clearSelectedDivider();
+      clearSelectedImage();savedEditorRange=null;pendingFontSize=null;
+      memoEditor.innerHTML=sanitizeHtml(entry.html);
+      refreshImageResizeHandles();
+      // Link attributes and style property order may have been normalized.
+      // Store the exact DOM representation so the next capture is a no-op.
+      activeMemo().content=entry.html=serializeEditorHtml();
+      memoEditor.classList.toggle('empty',contentIsEmpty(entry.html));
+      memoEditor.focus();
+      if(entry.caret)restoreCaret(entry.caret);else placeCaretAtEnd(memoEditor);
+      memoEditor.scrollTop=entry.scroll || 0;
+    });
+  } finally { applyingHistory=false; }
+  updateCharCount();updateFormatStates();
   await persistNow();
 }
+function deferHistory(command) {
+  if(!composing) {
+    if(compositionCommitTimer)finishComposition();
+    return false;
+  }
+  deferWhileComposing(command);
+  if(historyCommitTimer)return true;
+  const memoId=editorMemoId,epoch=documentEpoch,generation=compositionGeneration;
+  // A cancelled native shortcut need not commit its preedit. Give the IME
+  // first chance to end, then ask Chromium to settle it without editing DOM.
+  historyCommitTimer=setTimeout(()=>{
+    historyCommitTimer=null;
+    if(!composing || generation!==compositionGeneration || memoId!==editorMemoId || epoch!==documentEpoch ||
+       document.activeElement!==memoEditor || !document.hasFocus())return;
+    memoEditor.blur();
+    if(document.activeElement===document.body && document.hasFocus() && memoId===editorMemoId && epoch===documentEpoch)
+      memoEditor.focus({preventScroll:true});
+  },300);
+  return true;
+}
 async function undoEditor() {
-  if (deferWhileComposing(undoEditor)) return;
+  if(deferHistory(undoEditor))return;
   captureImmediateEditorHistory();
   const h=historyFor(activeMemo().id);
-  if(h.undo.length<=1) return;
+  if(h.undo.length<=1)return;
   h.redo.push(h.undo.pop());
   await applyEditorHtml(h.undo.at(-1));
 }
 async function redoEditor() {
-  if (deferWhileComposing(redoEditor)) return;
-  clearTimeout(editorHistoryTimer);
+  if(deferHistory(redoEditor))return;
   const h=historyFor(activeMemo().id);
-  if(!h.redo.length) return;
-  const entry=h.redo.pop(); h.undo.push(entry);
+  if(!h.redo.length)return; // Don't cancel an unrelated pending typing group.
+  captureImmediateEditorHistory(); // A real edit since undo starts a new branch.
+  if(!h.redo.length)return;
+  const entry=h.redo.pop();h.undo.push(entry);
   await applyEditorHtml(entry);
+}
+function inHistoryScope() {
+  if(!document.hasFocus() || !expanded || pendingImageDelete || !listModal.hidden || !renameInline.hidden)return false;
+  const owner=document.activeElement;
+  return owner===memoEditor || (owner?.matches('.format-actions button,#textColorInlinePalette button') && editorHasFocusOrSelection());
+}
+function handleHistoryShortcut(event) {
+  if(event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || !inHistoryScope())return false;
+  const key=event.code?.startsWith('Key')?event.code.slice(3).toLowerCase():event.key.toLowerCase();
+  if(key!=='z' && (key!=='y' || event.shiftKey))return false;
+  event.preventDefault();event.stopPropagation();
+  if(!event.repeat || (!composing && !compositionCommitTimer)) {
+    if(key==='z' && !event.shiftKey)undoEditor();else redoEditor();
+  }
+  return true;
 }
 // Docked windows move only along their monitor's edge. Free windows use the
 // native titlebar drag region. Buttons never start either kind of custom drag.
@@ -1259,7 +1323,6 @@ function sanitizeHtml(html) {
             el.removeAttribute(attr.name);
           } else {
             el.setAttribute('href', url.toString());
-            el.setAttribute('rel', 'noopener noreferrer');
           }
         } catch {
           el.removeAttribute(attr.name);
@@ -1271,6 +1334,8 @@ function sanitizeHtml(html) {
       const allowedAttributes = ['class', 'title', 'contenteditable', 'data-checked'];
       if (!allowedAttributes.includes(name)) el.removeAttribute(attr.name);
     });
+    // Rebuild rel after removing original attributes, regardless of their order.
+    if(el.hasAttribute('href'))el.setAttribute('rel','noopener noreferrer');
   });
   // Unwrap <mark> elements (find highlights) — keep text, strip the mark tag
   wrapper.querySelectorAll('mark').forEach((el) => {
@@ -1293,7 +1358,8 @@ function syncEditorFromMemo() {
       if (previous.content !== current) { previous.content=current; previous.updatedAt=Date.now(); }
       recordEditorHistory(previous);
     }
-    clearTimeout(editorHistoryTimer); clearSelectedImage(); closeFindBar();
+    clearEditorHistoryTimer();clearTimeout(historyCommitTimer);historyCommitTimer=null;
+    clearSelectedImage(); closeFindBar();
     savedEditorRange=null; pendingFontSize=null; editorTypingGuard=false;
     imeGuard.cancel();composing=false; clearTimeout(compositionCommitTimer); compositionCommitTimer=null; deferredEditorCommands=[];
   }
@@ -1326,8 +1392,8 @@ function updateMemoContent() {
   memo.content = serializeEditorHtml();
   memo.updatedAt = Date.now();
   memoEditor.classList.toggle('empty', contentIsEmpty(memo.content));
-  if(!composing) scheduleEditorHistory(memo);
-  if(!applyingHistory) historyFor(memo.id).redo=[];
+  // Only recordEditorHistory may discard redo, after a real change commits.
+  scheduleEditorHistory(memo);
   updateTimestampDisplay();
   persistSoon();
 }
@@ -2841,9 +2907,10 @@ function bind() {
     // Hide the hint before IME inserts its first glyph. Saving remains deferred
     // until composition ends; only the editor's presentation changes here.
     memoEditor.classList.remove('empty');
-    clearTimeout(saveTimer); clearTimeout(editorHistoryTimer);
+    clearTimeout(saveTimer); clearEditorHistoryTimer();
   });
   memoEditor.addEventListener('compositionend', () => {
+    clearTimeout(historyCommitTimer);historyCommitTimer=null;
     composing=false;
     // Chromium may emit the final input after compositionend in the same turn.
     // Wait for it before styling, saving, history, or a deferred Ctrl+B.
@@ -2863,6 +2930,9 @@ function bind() {
     if(convertDashLineToDivider(event))return;
     clearSelectedImage(); finalizePendingFontSize();
     updateMemoContent(); updateCharCount();
+    const sel=getSelection();
+    if(sel.isCollapsed && ['insertText','deleteContentBackward','deleteContentForward'].includes(event.inputType))
+      typingRun={type:event.inputType,node:sel.anchorNode,offset:sel.anchorOffset};
   });
   bindDividerControls();
   memoEditor.addEventListener('click', (event) => {
@@ -2902,22 +2972,31 @@ function bind() {
     }
   });
 
+  // Chromium can target the last edited contenteditable when a different
+  // field has exhausted its own native undo stack. Intercept that stale
+  // target before editor listeners see a selection belonging to another field.
+  document.addEventListener('beforeinput',event=>{
+    if(event.target!==memoEditor || event.defaultPrevented || !event.cancelable ||
+       !['historyUndo','historyRedo'].includes(event.inputType))return;
+    event.preventDefault();event.stopPropagation();
+    if(!inHistoryScope())return;
+    event.inputType==='historyUndo'?undoEditor():redoEditor();
+  },true);
   memoEditor.addEventListener('beforeinput', (event) => {
+    if(event.defaultPrevented)return;
     if (event.isComposing || composing || compositionCommitTimer || /Composition/.test(event.inputType)) return;
     if(event.inputType.startsWith('delete')) {
       if(handleBulletKey(event))return;
       const target=imageDeleteTarget(event.inputType.includes('Backward'));
       if(target) {event.preventDefault();requestImageDelete(target);return;}
     }
-    if(event.inputType==='historyUndo' || event.inputType==='historyRedo') {
-      event.preventDefault(); event.inputType==='historyUndo'?undoEditor():redoEditor(); return;
-    }
     clearSelectedImage();
-    const h=historyFor(activeMemo().id);
-    if(h.undo.at(-1)?.html===serializeEditorHtml()) h.undo[h.undo.length-1].caret=caretSnapshot();
+    beforeNativeEdit(event.inputType);
   });
 
   memoEditor.addEventListener('keydown', (event) => {
+    // The physical KeyZ/KeyY can arrive as Process (229) on Korean IME.
+    if(handleHistoryShortcut(event))return;
     if(handleDividerKey(event))return;
     prepareImageTypingBoundary(event);
     if (handleFontSizeShortcut(event)) return;
@@ -2930,7 +3009,7 @@ function bind() {
     if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key)) pendingFontSize=null;
 
 
-    if(compositionCommitTimer && ['Enter','Backspace'].includes(event.key))finishComposition();
+    if(compositionCommitTimer && !['Control','Shift','Alt','Meta'].includes(event.key))finishComposition();
     if(handleBulletKey(event))return;
     if (handleEditorEmbedDelete(event)) return;
     if (handleEditorShortcut(event)) return;
@@ -2997,7 +3076,7 @@ function bind() {
     if (!event.target.closest('#textColorMenu') && !event.target.closest('#textColorButton') && textColorMenu) textColorMenu.hidden = true;
   });
   document.addEventListener('keydown', (event) => {
-    if(event.defaultPrevented) return;
+    if(event.defaultPrevented || handleHistoryShortcut(event))return;
     const key=event.code?.startsWith('Key')?event.code.slice(3).toLowerCase():event.key.toLowerCase();
     const mod=event.ctrlKey || event.metaKey;
     const findScope=expanded && listModal.hidden && renameInline.hidden && !pendingImageDelete &&
@@ -3026,8 +3105,6 @@ function bind() {
       collapseCleanly(); return;
     }
     if(mod && key==='s') { event.preventDefault(); persistNow().catch(()=>{}); return; }
-    if(mod && key==='z') { event.preventDefault(); event.shiftKey?redoEditor():undoEditor(); return; }
-    if(mod && key==='y') { event.preventDefault(); redoEditor(); return; }
     if(mod && key==='n') { event.preventDefault(); addMemo(); return; }
     if(editorHasFocusOrSelection()) handleEditorShortcut(event);
   });
@@ -3084,7 +3161,8 @@ function bind() {
     diagnostics.note(meta?.replace ? 'state-replace' : 'settings-state');
     if(meta?.replace) {
       imeGuard.cancel();composing=false; clearTimeout(compositionCommitTimer); compositionCommitTimer=null; deferredEditorCommands=[];
-      documentEpoch++; clearTimeout(saveTimer); clearTimeout(editorHistoryTimer);
+      documentEpoch++; clearTimeout(saveTimer);clearEditorHistoryTimer();
+      clearTimeout(historyCommitTimer);historyCommitTimer=null;
       editorHistory.clear(); deletedMemo=null; deletedMemos=null; editorMemoId=null;
       state=next; settingsBaseline={...next.settings};
     } else mergeSettings(next);

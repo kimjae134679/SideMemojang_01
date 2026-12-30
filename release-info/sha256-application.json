@@ -214,7 +214,7 @@
   "src/renderer/editor-diagnostics.js": "08c33316f0a1c0719b8783e3833fa857f8c84daae03f31e62113ee8daf23d584",
   "src/renderer/editor-ime.js": "79f2fefab7265e329215378dc9f43dd9fbbce338e226413901298ce6b53ab256",
   "src/renderer/index.html": "12e35f546e2c93bbad701b5843eec4c5cdaf154059fb247d71090090e799ef51",
-  "src/renderer/panel.js": "94d343ca5847d0b8b9c3f870e65af8c9a969f0db50ee9bd9bfaea7d446537cbb",
+  "src/renderer/panel.js": "4459766f9f93b8e2af6fb4c24fa5587eeb6a1f0dcff5bbd1f8ef314cd34ad6c3",
   "src/renderer/settings.html": "726abe684d424e3bcd5c7d09f64c09fc48b3cd689ed2981b4a64b339881b61da",
   "src/renderer/settings.js": "e9f494670d27a31f3dba68647aec07b186a2ed81f79df50371ac2bef94e81a93",
   "src/renderer/style.css": "858d935da76e38e04a41fdf0c470bd7e2462badc6c324ef69fe2959148351ce4",
