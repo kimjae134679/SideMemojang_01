@@ -1,0 +1,44 @@
+{
+  "appId": "com.local.sidememojang",
+  "productName": "사이드메모장",
+  "electronVersion": "31.7.7",
+  "executableName": "사이드메모장",
+  "compression": "normal",
+  "directories": {
+    "output": "dist",
+    "buildResources": "."
+  },
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "icon.ico",
+    "publisherName": "Seokryu"
+  },
+  "nsis": {
+    "oneClick": false,
+    "guid": "7ac965c5-8231-5802-9968-b8c83f56aa62",
+    "perMachine": false,
+    "allowElevation": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "사이드메모장",
+    "deleteAppDataOnUninstall": false,
+    "runAfterFinish": true,
+    "packElevateHelper": false,
+    "include": "safe-close.nsh",
+    "artifactName": "side-memojang-setup-1.2.3.exe",
+    "installerIcon": "icon.ico",
+    "uninstallerIcon": "icon.ico",
+    "installerLanguages": [
+      "ko_KR",
+      "en_US"
+    ]
+  }
+}

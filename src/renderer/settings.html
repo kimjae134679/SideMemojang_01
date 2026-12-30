@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>사이드메모장 설정</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="settings-body">
+  <main class="settings-shell">
+    <h1>설정</h1>
+    <section class="settings-card">
+      <div class="settings-content">
+        <section class="setting-section">
+          <h2>일반</h2>
+          <label><span>항상 위에 표시</span><input id="alwaysOnTop" type="checkbox" /></label>
+          <label><span>창 밖/바탕화면 클릭 시 자동 접기</span><input id="collapseOnBlur" type="checkbox" /></label>
+          <label><span>접힘 탭에 메모 이름 숨기기</span><input id="collapsedFlatMode" type="checkbox" /></label>
+          <label><span>접힘 탭 항상 표시</span><input id="collapsedTabsAlwaysVisible" type="checkbox" /></label>
+          <p class="settings-hint">끄면 마우스를 화면 가장자리에 올렸을 때만 접힘 탭이 나타납니다.</p>
+          <label><span>생성/수정 시간 표시</span><input id="showMemoTimestamps" type="checkbox" /></label>
+          <label><span>맞춤법 검사 표시</span><input id="spellcheck" type="checkbox" /></label>
+          <label><span>Windows 시작 시 자동 실행</span><input id="launchAtStartup" type="checkbox" /></label>
+        </section>
+        <section class="setting-section">
+          <h2>화면</h2>
+          <label><span>고정 위치</span>
+            <select id="position">
+              <option value="right">오른쪽</option>
+              <option value="left">왼쪽</option>
+            </select>
+          </label>
+          <label><span>창 위치 방식</span>
+            <select id="windowPlacement">
+              <option value="dock">화면 가장자리 고정</option>
+              <option value="free">일반 메모장처럼 자유 이동</option>
+            </select>
+          </label>
+          <label><span>창 너비</span><input id="width" type="number" min="280" step="10" /></label>
+          <label><span>창 높이</span><input id="height" type="number" min="260" step="10" /></label>
+          <p class="settings-hint">창 왼쪽 또는 오른쪽 아래 모서리를 잡고 드래그하면 크기가 바로 바뀝니다.</p>
+        </section>
+        <section class="setting-section">
+          <h2>백업</h2>
+          <div class="row-actions">
+            <button id="importData">가져오기</button>
+            <button id="exportData">내보내기</button>
+            <button id="resetData" class="danger">초기화</button>
+          </div>
+        </section>
+        <section class="setting-section about-card">
+          <h2>정보</h2>
+          <div class="about-head-row">
+            <p><strong id="appVersionLabel">사이드메모장</strong></p>
+            <button id="checkUpdates" class="secondary-button compact-update-button" type="button">업데이트 확인</button>
+          </div>
+          <p>Developed by <strong>Seokryu</strong></p>
+          <p>Contact: <a href="#" id="contactEmail">kjseokryu@gmail.com</a></p>
+          <div id="updateStatusText" class="update-status-text compact-update-status update-status-box" data-status="neutral">앱 실행 시 자동으로 업데이트 상태를 확인합니다.</div>
+        </section>
+
+        <div class="settings-divider"></div>
+        <section class="setting-section inline-section" id="colorSaturationSection">
+          <h2>색상</h2>
+          <label class="setting-row vertical">
+            <div class="setting-row-head">
+              <span>전체 색상 채도</span>
+              <strong id="colorSaturationValue">100%</strong>
+            </div>
+            <input id="colorSaturationSlider" type="range" min="0" max="200" value="100" />
+            <small>메모 및 색상 팔레트와 접힘 탭의 색감에 적용됩니다.</small>
+          </label>
+          <label class="setting-row vertical">
+            <div class="setting-row-head">
+              <span>접힘 탭 가로 길이</span>
+              <strong id="collapsedLengthValue">100%</strong>
+            </div>
+            <input id="collapsedLengthSlider" type="range" min="20" max="200" value="100" />
+            <small>접힘 탭의 긴 방향 길이를 조절합니다.</small>
+          </label>
+        </section>
+
+        <div class="settings-divider"></div>
+        <section class="setting-section reinstall-section">
+          <h2>복구</h2>
+          <button id="openInstallFolder" class="secondary-button install-folder-button" type="button">설치 폴더 열기</button>
+          <button id="reinstallApp" class="secondary-button reinstall-button" type="button">사이드메모장 완전 재설치</button>
+          <button id="uninstallApp" class="danger uninstall-button" type="button">사이드메모장 삭제</button>
+        </section>
+        <div class="settings-divider"></div>
+        <details id="editorLogSection" class="setting-section editor-log-section">
+          <summary>로그 <span id="editorLogCount"></span></summary>
+          <p class="settings-hint">입력 결과·커서·서식에 이상이 감지될 때만 기록합니다. 메모 본문과 평상시 타이핑 내용은 저장하지 않습니다.</p>
+          <div class="editor-log-actions">
+            <button id="refreshEditorLogs" class="secondary-button" type="button">새로고침</button>
+            <button id="copyEditorLogs" class="secondary-button" type="button">로그 복사</button>
+            <button id="clearEditorLogs" class="secondary-button" type="button">비우기</button>
+          </div>
+          <p id="editorLogStatus" class="settings-hint" role="status"></p>
+          <div id="editorLogEntries" class="editor-log-entries"></div>
+          <p class="settings-hint">최근 이상 기록 최대 200개를 보관합니다. 정상적인 한글 조합은 오류로 기록하지 않습니다.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>
