@@ -57,6 +57,7 @@ const moveDisplayNext = document.getElementById('moveDisplayNext');
 const dockSideButton = document.getElementById('dockSideButton');
 const resizeHandle = document.getElementById('resizeHandle');
 const fontSizeSelect = document.getElementById('fontSizeSelect');
+const fontSizeInput = document.getElementById('fontSizeInput');
 const alignLeftButton = document.getElementById('alignLeftButton');
 const alignCenterButton = document.getElementById('alignCenterButton');
 const alignRightButton = document.getElementById('alignRightButton');
@@ -500,7 +501,7 @@ async function applyEditorHtml(entry) {
     diagnostics.action('history-restore',()=>{
       cancelDividerDrag();clearSelectedDivider();
       clearSelectedImage();savedEditorRange=null;pendingFontSize=null;
-      memoEditor.innerHTML=sanitizeHtml(entry.html);
+      memoEditor.innerHTML=sanitizeHtml(entry.html);normalizeEditorLineEnds();
       refreshImageResizeHandles();
       // Link attributes and style property order may have been normalized.
       // Store the exact DOM representation so the next capture is a no-op.
@@ -694,6 +695,73 @@ function updateCharCount() {
   const raw = String(memo?.content || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
   const count = raw.replace(/[\n\r]/g, '').length;
   charCount.textContent = count > 0 ? `${count}자` : '';
+}
+
+function displayFontSize() {
+  fontSizeInput.value=fontSizeSelect.value?fontSizeSelect.value+'pt':'';
+  fontSizeInput.placeholder=fontSizeSelect.options[0].textContent;
+}
+function bindFontSizeControl() {
+  const control=fontSizeInput.parentElement;
+  let target=null,dirty=false,initial='';
+  function remember() {
+    const point=caretSnapshot();
+    if(point)saveEditorSelection();
+    if(point || !target)target={point,memoId:editorMemoId,epoch:documentEpoch};
+  }
+  function finish(raw,returnFocus) {
+    const saved=target;target=null;dirty=false;
+    const match=String(raw).trim().match(/^(\d{1,2}(?:\.\d)?)\s*(?:pt)?$/i);
+    const pt=match?Number(match[1]):NaN,valid=pt>=6 && pt<=96;
+    displayFontSize();
+    if(!saved || saved.memoId!==editorMemoId || saved.epoch!==documentEpoch ||
+       (!valid && !returnFocus) || !expanded || !document.hasFocus() || composing)return;
+    if(compositionCommitTimer)finishComposition();
+    // A text field has its own selection. Restore the editor's range and
+    // direction before formatting, never the input's selection or a new memo.
+    diagnostics.action('font-size-target',()=>{
+      if(saved.point) {
+        memoEditor.focus({preventScroll:true});
+        restoreCaret(saved.point);
+      } else {
+        restoreEditorSelection();
+        memoEditor.focus({preventScroll:true});
+      }
+    });
+    if(valid)runFontSize(pt);else updateFormatStates();
+  }
+  // Commit before other controls' mousedown handlers preserve the selection.
+  // A blur-only commit would run after a toolbar click, or steal a new caret.
+  document.addEventListener('pointerdown',event=>{
+    if(target && document.activeElement===fontSizeInput && !control.contains(event.target))
+      finish(dirty?fontSizeInput.value:'',true);
+  },true);
+  control.addEventListener('pointerdown',remember);
+  memoEditor.addEventListener('blur',event=>{if(control.contains(event.relatedTarget))remember();});
+  fontSizeInput.addEventListener('focus',()=>{
+    if(!target)remember();
+    initial=fontSizeInput.value;dirty=false;fontSizeInput.select();
+  });
+  fontSizeInput.addEventListener('input',()=>{dirty=fontSizeInput.value!==initial;});
+  fontSizeInput.addEventListener('keydown',event=>{
+    // A changed size accepts Tab like Enter. With no edit, keyboard users
+    // can still Tab to the preset dropdown or Shift+Tab to the previous tool.
+    const commitTab=dirty && event.key==='Tab' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+    if(event.isComposing || event.keyCode===229 || (!commitTab && !['Enter','Escape'].includes(event.key)))return;
+    event.preventDefault();event.stopPropagation();
+    finish(event.key!=='Escape' && dirty?fontSizeInput.value:'',true);
+  });
+  fontSizeInput.addEventListener('blur',event=>{
+    if(!target)return;
+    if(event.relatedTarget===fontSizeSelect) {dirty=false;displayFontSize();return;}
+    finish(dirty?fontSizeInput.value:'',false);
+  });
+  fontSizeSelect.addEventListener('focus',()=>{if(!target)remember();});
+  fontSizeSelect.addEventListener('change',()=>{
+    if(!target)remember();
+    finish(fontSizeSelect.value,true);
+  });
+  fontSizeSelect.addEventListener('blur',event=>{if(!control.contains(event.relatedTarget))target=null;});
 }
 
 function applyFontSize(pt) {
@@ -1046,7 +1114,7 @@ function clipboardHtml(range) {
   let fragment=range.cloneContents(),parent=range.commonAncestorContainer;
   if(parent.nodeType!==1) parent=parent.parentElement;
   while(parent && parent!==memoEditor) {const shell=parent.cloneNode(false);shell.append(fragment);fragment=shell;parent=parent.parentElement;}
-  const box=document.createElement('div');box.append(fragment);
+  const box=document.createElement('div');box.append(fragment);restoreEditorLineEnds(box);
   box.querySelectorAll('.image-resize-handle').forEach(n=>n.remove());
   box.querySelectorAll('hr').forEach(n=>{n.classList.remove('divider-selected');if(!n.getAttribute('class'))n.removeAttribute('class');});
   box.querySelectorAll('.image-selected').forEach(n=>n.classList.remove('image-selected'));
@@ -1105,7 +1173,12 @@ function handleClipboardCopy(event,cut=false) {
 }
 function deleteClipboardRange(range) {
   const expected=memoEditor.textContent;const removed=range.cloneContents().textContent.length;const beforeImages=memoEditor.querySelectorAll('img').length;
-  diagnostics.action('cut',()=>{captureImmediateEditorHistory();clearSelectedImage();range.deleteContents();range.collapse(true);getSelection().removeAllRanges();getSelection().addRange(range);updateMemoContent();commitImmediateEditorHistory();saveEditorSelection();if(memoEditor.textContent.length!==expected.length-removed || memoEditor.querySelectorAll('img').length!==beforeImages)diagnostics.report('clipboard-mismatch',{action:'cut',expectedLength:expected.length-removed,actualLength:memoEditor.textContent.length});});
+  diagnostics.action('cut',()=>{
+    captureImmediateEditorHistory();clearSelectedImage();range.deleteContents();range.collapse(true);
+    getSelection().removeAllRanges();getSelection().addRange(range);
+    if(memoEditor.textContent.length!==expected.length-removed || memoEditor.querySelectorAll('img').length!==beforeImages)diagnostics.report('clipboard-mismatch',{action:'cut',expectedLength:expected.length-removed,actualLength:memoEditor.textContent.length});
+    updateMemoContent();commitImmediateEditorHistory();saveEditorSelection();
+  });
 }
 function pasteRichClipboard(html) {
   if(html.length>32*1024*1024){diagnostics.report('clipboard-failed',{action:'paste-too-large',length:html.length});showToast('붙여넣을 내용이 너무 큽니다. 나누어 복사해 주세요.');return false;}
@@ -1118,8 +1191,12 @@ function pasteRichClipboard(html) {
   const images=memoEditor.querySelectorAll('img').length-r.cloneContents().querySelectorAll('img').length+box.querySelectorAll('img').length;
   return diagnostics.action('paste',()=>{
     captureImmediateEditorHistory();saveEditorSelection();clearSelectedImage();
-    const ok=insertHtmlAtSelection(clean);refreshImageResizeHandles();updateMemoContent();commitImmediateEditorHistory();saveEditorSelection();
+    // Verify the literal imported text before the live DOM converts final
+    // line feeds. A bare empty editor BR must not add a trailing blank block.
+    const blockPaste=box.querySelector('div,p,li,pre,blockquote,ul,ol') && sameHistoryHtml('',memoEditor.innerHTML);
+    const ok=insertHtmlAtSelection(clean,blockPaste);refreshImageResizeHandles();
     if(!ok || memoEditor.textContent!==expected || memoEditor.querySelectorAll('img').length!==images)diagnostics.report('clipboard-mismatch',{action:'paste',expectedLength:expected.length,actualLength:memoEditor.textContent.length,expectedImages:images,actualImages:memoEditor.querySelectorAll('img').length});
+    updateMemoContent();commitImmediateEditorHistory();saveEditorSelection();updateFormatStates();
     return ok;
   });
 }
@@ -1344,6 +1421,26 @@ function sanitizeHtml(html) {
   });
   return wrapper.innerHTML;
 }
+// A literal terminal LF in a pre-wrapped paragraph makes Chromium's next
+// composition replace the *preceding* line boundary. Expose that one LF as
+// an editable BR in the live DOM only. Keep all preceding soft breaks and
+// restore the original LF in detached save, history and clipboard clones.
+function normalizeEditorLineEnds() {
+  if(composing || compositionCommitTimer || !memoEditor.textContent.includes('\n'))return false;
+  let changed=false;
+  for(const block of memoEditor.querySelectorAll('div,p,li,pre,blockquote')) {
+    const end=diagnostics.model.lineEnd(block);
+    if(end?.nodeType!==3 || !end.data.endsWith('\n') || block.closest('[contenteditable="false"]'))continue;
+    const br=document.createElement('br');br.dataset.editorLf='';
+    if(end.length===1)end.replaceWith(br);
+    else {end.deleteData(end.length-1,1);end.after(br);}
+    changed=true;
+  }
+  return changed;
+}
+function restoreEditorLineEnds(clone) {
+  clone.querySelectorAll('br[data-editor-lf]').forEach(node=>node.replaceWith('\n'));
+}
 function syncEditorFromMemo() {
   if(pendingImageDelete && pendingImageDelete.memoId!==state.activeMemoId) finishImageDelete(false,false);
   const memo=activeMemo(), switched=editorMemoId!==memo.id;
@@ -1366,7 +1463,7 @@ function syncEditorFromMemo() {
   const html=sanitizeHtml(memo.content || '');
   if(switched || sanitizeHtml(serializeEditorHtml())!==html) {
     const caret=switched?null:caretSnapshot(), scroll=memoEditor.scrollTop;
-    memoEditor.innerHTML=html; refreshImageResizeHandles();
+    memoEditor.innerHTML=html;normalizeEditorLineEnds();refreshImageResizeHandles();
     if(caret) restoreCaret(caret);
     memoEditor.scrollTop=switched?0:scroll;
   }
@@ -1374,7 +1471,7 @@ function syncEditorFromMemo() {
   memoEditor.classList.toggle('empty',contentIsEmpty(html)); updateCharCount();
 }
 function serializeEditorHtml() {
-  const clone = memoEditor.cloneNode(true);
+  const clone = memoEditor.cloneNode(true);restoreEditorLineEnds(clone);
   // Serialize the requested size without touching the live IME node.
   if (pendingFontSize) clone.querySelectorAll('[style*="xxx-large"]').forEach(el => { el.style.fontSize = `${pendingFontSize}pt`; });
   clone.querySelectorAll('.image-resize-handle').forEach((node) => node.remove());
@@ -1386,6 +1483,7 @@ function serializeEditorHtml() {
 
 function updateMemoContent() {
   if (applyingHistory || composing || compositionCommitTimer) return;
+  if(!insideEditorTransaction && normalizeEditorLineEnds())diagnostics.accept('line-end-normalized');
   markEditorTyping();
   const memo = activeMemo();
   if (!memo) return;
@@ -1916,9 +2014,27 @@ function clampRangeToEditor(range) {
   }
 }
 
+// A DOM endpoint *after* a paragraph's last BR has no rendered caret.
+// Chromium targets the position before it, but can start composition twice
+// and retain the first preedit. Canonicalize only this endpoint, before IME.
+function visibleEditorPoint(node,offset) {
+  if(node.nodeType!==1 || !offset || offset!==node.childNodes.length ||
+     node===memoEditor || !memoEditor.contains(node))return null;
+  const block=node.closest('div,p,li,pre,blockquote');
+  const br=block && diagnostics.model.lineEnd(block);
+  if(br?.nodeName!=='BR' || !node.contains(br))return null;
+  return [br.parentNode,[...br.parentNode.childNodes].indexOf(br)];
+}
 function saveEditorSelection() {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0) return;
+  if(!composing && !compositionCommitTimer && document.activeElement===memoEditor &&
+     memoEditor.contains(selection.anchorNode) && memoEditor.contains(selection.focusNode)) {
+    const a=visibleEditorPoint(selection.anchorNode,selection.anchorOffset);
+    const f=visibleEditorPoint(selection.focusNode,selection.focusOffset);
+    if(a || f)selection.setBaseAndExtent(...(a || [selection.anchorNode,selection.anchorOffset]),
+      ...(f || [selection.focusNode,selection.focusOffset]));
+  }
   const range = clampRangeToEditor(selection.getRangeAt(0));
   if (range) savedEditorRange = range;
 }
@@ -2046,12 +2162,13 @@ function hasNonEmptyEditorSelection() {
   return Boolean(info && !info.range.collapsed && info.selection.toString().length > 0);
 }
 
-function insertHtmlAtSelection(html) {
+function insertHtmlAtSelection(html,replaceEmpty=false) {
   restoreEditorSelection();
   memoEditor.focus();
   const info = getEditorSelection();
   if (!info) return false;
   const { selection, range } = info;
+  if(replaceEmpty)range.selectNodeContents(memoEditor);
   range.deleteContents();
 
   const template = document.createElement('template');
@@ -2087,11 +2204,6 @@ function insertHtmlAtSelection(html) {
     selection.addRange(nextRange);
   }
 
-  markEditorTyping();
-  updateMemoContent();
-  saveEditorSelection();
-  updateFormatStates();
-  diagnostics.accept('insert-attachment');
   return true;
 }
 
@@ -2219,11 +2331,13 @@ function updateFormatStates() {
       sizes.add(pendingFontSize || Math.round(parseFloat(getComputedStyle(node).fontSize)*0.75*10)/10);
     }
     fontSizeSelect.querySelectorAll('[data-current]').forEach(n=>n.remove());
+    fontSizeSelect.options[0].textContent=sizes.size===1?'pt':'혼합';
     if(sizes.size===1) {
       const size=[...sizes][0], value=String(size);
       if(![...fontSizeSelect.options].some(o=>o.value===value)) { const o=new Option(`${size}pt`,value); o.dataset.current='1'; fontSizeSelect.add(o); }
       fontSizeSelect.value=value;
-    } else { fontSizeSelect.options[0].textContent='혼합'; fontSizeSelect.value=''; }
+    } else fontSizeSelect.value='';
+    if(document.activeElement!==fontSizeInput)displayFontSize();
   }
   const states = [
     [boldButton, 'bold'],
@@ -2509,15 +2623,17 @@ function literalListPrefix(shortcut=false) {
   const head=document.createRange();head.selectNodeContents(memoEditor);head.setEnd(range.startContainer,range.startOffset);
   return {range,marker:match[1],start:head.toString().length,length:range.toString().length};
 }
+let insideEditorTransaction=false;
 function editorInputTransaction(action,edit,verify) {
   return diagnostics.action(action,()=>{
     captureImmediateEditorHistory();
     const html=serializeEditorHtml(),point=caretSnapshot(),text=memoEditor.textContent;
     const embeds=[...memoEditor.querySelectorAll('img,.pdf-attach')].map(n=>n.outerHTML);
     let ok=false;
-    try {edit();ok=embeds.length===memoEditor.querySelectorAll('img,.pdf-attach').length && embeds.every((v,i)=>v===memoEditor.querySelectorAll('img,.pdf-attach')[i].outerHTML) && verify(text);}
+    try {insideEditorTransaction=true;edit();ok=embeds.length===memoEditor.querySelectorAll('img,.pdf-attach').length && embeds.every((v,i)=>v===memoEditor.querySelectorAll('img,.pdf-attach')[i].outerHTML) && verify(text);}
     catch(_){ok=false;}
-    if(!ok){const actualLength=memoEditor.textContent.length;memoEditor.innerHTML=html;refreshImageResizeHandles();restoreCaret(point);diagnostics.report('edit-contract-violation',{action,expectedLength:text.length,actualLength,recovered:true});showToast(action==='plain-tab'?'Tab 입력을 적용하지 못해 원래 내용을 유지했습니다.':'목록 변경을 적용하지 못해 원래 내용을 유지했습니다.');}
+    finally {insideEditorTransaction=false;}
+    if(!ok){const actualLength=memoEditor.textContent.length;memoEditor.innerHTML=html;normalizeEditorLineEnds();refreshImageResizeHandles();restoreCaret(point);diagnostics.report('edit-contract-violation',{action,expectedLength:text.length,actualLength,recovered:true});showToast(action==='plain-tab'?'Tab 입력을 적용하지 못해 원래 내용을 유지했습니다.':'목록 변경을 적용하지 못해 원래 내용을 유지했습니다.');}
     markEditorTyping();updateMemoContent();commitImmediateEditorHistory();saveEditorSelection();updateFormatStates();
     return ok;
   });
@@ -2630,6 +2746,21 @@ function handleListIndent(backward=false) {
   });
   return true;
 }
+// Between consecutive soft breaks Chromium can turn insertParagraph
+// into another BR. Move the untouched suffix and its inline shells instead.
+function splitBetweenListBreaks(li,range) {
+  const node=range.startContainer,at=range.startOffset;
+  const br=node.nodeType===3?(at===node.length?node.nextSibling:null):node.childNodes[at];
+  const left=br?.previousSibling;
+  if(br?.nodeName!=='BR' || !diagnostics.model.atoms(br) ||
+     !(left?.nodeName==='BR' || left?.nodeType===3 && left.data.endsWith('\n')))return false;
+  const parent=br.parentNode,next=li.cloneNode(false),tail=document.createRange();
+  tail.selectNodeContents(li);tail.setStartBefore(br);
+  next.append(tail.extractContents());
+  parent.append(document.createElement('br'));li.after(next);
+  getSelection().setPosition(br.parentNode,[...br.parentNode.childNodes].indexOf(br));
+  return true;
+}
 function handleBulletKey(event) {
   const backspace=event.key==='Backspace' || event.inputType==='deleteContentBackward';
   const enter=event.key==='Enter';
@@ -2654,7 +2785,7 @@ function handleBulletKey(event) {
   // The trailing caret newline stays in the previous item after the split.
   if(placeholder) {position.anchor++;position.focus++;}
   editorInputTransaction('list-enter',()=>{
-    if(!document.execCommand('insertParagraph'))throw Error('list paragraph');
+    if(!splitBetweenListBreaks(li,range) && !document.execCommand('insertParagraph'))throw Error('list paragraph');
   },before=>{
     const sel=getSelection(),node=sel.anchorNode;
     const next=(node.nodeType===1?node:node.parentElement).closest('li');
@@ -3109,15 +3240,8 @@ function bind() {
     if(editorHasFocusOrSelection()) handleEditorShortcut(event);
   });
 
-  if (fontSizeSelect) {
-    fontSizeSelect.addEventListener('mousedown', () => saveEditorSelection());
-    fontSizeSelect.addEventListener('change', () => {
-      const pt = Number(fontSizeSelect.value);
-      if (pt) runFontSize(pt);
-      updateFormatStates();
-      memoEditor.focus();
-    });
-  }
+  bindFontSizeControl();
+
   alignLeftButton?.addEventListener('click', () => runAlignment('justifyLeft'));
   alignCenterButton?.addEventListener('click', () => runAlignment('justifyCenter'));
   alignRightButton?.addEventListener('click', () => runAlignment('justifyRight'));

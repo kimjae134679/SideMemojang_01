@@ -17,7 +17,7 @@ window.createEditorDiagnostics = function (editor, api, context) {
     // Only one final caret placeholder in the CURRENT block may disappear.
     // Do not assume this block is also the end of the whole memo.
     tail.selectNodeContents(block);tail.setStart(caret.startContainer,caret.startOffset);
-    return offset(caret.startContainer,caret.startOffset)===start && tail.toString()==='\n' && /pre|break-spaces/.test(getComputedStyle(editor).whiteSpace);
+    return offset(caret.startContainer,caret.startOffset)===start && tail.toString()==='\n' && !tail.cloneContents().querySelector('br,img,.pdf-attach,hr,ul,ol') && /pre|break-spaces/.test(getComputedStyle(editor).whiteSpace);
   }
   function offset(node, at) {
     if (!node || !editor.contains(node)) return null;
@@ -34,15 +34,34 @@ window.createEditorDiagnostics = function (editor, api, context) {
   // Chromium keeps an empty line editable with a terminal BR, sometimes
   // wrapped in the active inline formatting. A BR after text or before a
   // following sibling is real content, not a disposable placeholder.
+  const blockTags='p,div,li,pre,blockquote,ul,ol';
+  function inlineWrapper(node) {
+    return node?.nodeType===1 && node.matches('span,b,strong,i,em,u,s,strike,font,a,mark,sub,sup') &&
+      !node.matches('[contenteditable="false"],.cb,.image-wrap,.pdf-attach');
+  }
+  function inlineEmpty(node) {
+    // Backspace can leave empty formatting wrappers on either side of the
+    // placeholder. Never skip spaces, another BR or a non-editable object.
+    if(node.nodeType===3)return !node.length;
+    return inlineWrapper(node) && [...node.childNodes].every(inlineEmpty);
+  }
+  // Only the end of this block's own inline run, never a nested list,
+  // image, checkbox or attached document.
+  function lineEnd(block) {
+    let n=block;
+    do {
+      n=[...n.childNodes].findLast(child=>!inlineEmpty(child));
+    } while(inlineWrapper(n));
+    return n;
+  }
   function isCaretBreak(node) {
-    const blocks='p,div,li,pre,blockquote,ul,ol';
     let left=null;
     for(let edge=node;edge.parentElement;edge=edge.parentElement) {
-      if(edge.nextSibling)return false;
-      if(!left)left=edge.previousSibling;
-      if(edge.parentElement!==editor && !edge.parentElement.matches(blocks))continue;
-      while(left?.nodeType===1 && !left.matches(blocks) && left.lastChild)left=left.lastChild;
-      return !left || left.nodeName==='BR' || (left.nodeType===1 && left.matches(blocks)) ||
+      for(let n=edge.nextSibling;n;n=n.nextSibling)if(!inlineEmpty(n))return false;
+      if(!left)for(let n=edge.previousSibling;n;n=n.previousSibling)if(!inlineEmpty(n)){left=n;break;}
+      if(edge.parentElement!==editor && !edge.parentElement.matches(blockTags))continue;
+      if(inlineWrapper(left))left=lineEnd(left);
+      return !left || left.nodeName==='BR' || (left.nodeType===1 && left.matches(blockTags)) ||
         (left.nodeType===3 && left.data.endsWith('\n'));
     }
     return false;
@@ -75,6 +94,57 @@ window.createEditorDiagnostics = function (editor, api, context) {
     if(anchor===null || focus===null)return null;
     return {anchor,focus};
   }
+  // A native paragraph merge can consume the end paragraph's terminal BR
+  // without removing that line: its block still ends at the same next block.
+  // Capture the actual nodes, not just a one-character length difference.
+  function paragraphEdge(range) {
+    if(!range || range.collapsed)return null;
+    const block=n=>(n.nodeType===1?n:n.parentElement)?.closest('div,p,li,pre,blockquote');
+    const first=block(range.startContainer),last=block(range.endContainer);
+    if(!first || !last || first===last || first===editor || last===editor ||
+       first.parentNode!==last.parentNode || !editor.contains(first) || !editor.contains(last))return null;
+    const marker=lineEnd(last),previous=lineEnd(first);
+    const terminal=n=>n?.nodeName==='BR' && !isCaretBreak(n);
+    const at=terminal(marker)?position(marker,0):null;
+    const end=position(range.endContainer,range.endOffset),local=end-position(last,0);
+    const retain=terminal(previous) && local===0;
+    const soft=end!==at && atoms(last)[local]==='\n';
+    const rawLf=range.endContainer.nodeType===3 && range.endContainer.data[range.endOffset]==='\n';
+    return at===null && !retain && !soft?null:{first,last,marker,at,previous,retain,soft,rawLf,parent:first.parentNode,next:last.nextSibling};
+  }
+  function joinedBefore(edge,before,start,end,data,actual) {
+    if(!edge || start==null || end==null)return null;
+    const {first,last,marker,at,previous,retain,parent,next}=edge;
+    if(first.parentNode!==parent || !editor.contains(first) || (next && next.parentNode!==parent))return null;
+    const matches=value=>equivalent(value.slice(0,start)+data+value.slice(end),actual);
+    const target=start+data.length;
+    if(at!==null && at>=end && before[at]==='\n' && !last.isConnected && !marker.isConnected) {
+      // Enter can split the merged block once more. Check the retained right
+      // edge and its precise location, including all unselected suffix text.
+      const line=next?next.previousSibling:parent.lastChild;
+      if((line===first || line===first.nextSibling && line?.nodeName===first.nodeName) &&
+         position(line,line.childNodes.length)===at+target-end) {
+        const merged=before.slice(0,at)+before.slice(at+1);
+        if(matches(merged))return merged;
+      }
+    }
+    // If the selection stops immediately BEFORE a real soft break, Chrome
+    // may keep both paragraphs in place of that break. Both sides must meet
+    // exactly at the intended insertion point, and the suffix must be intact.
+    if(edge.soft && before[end]==='\n' && first.nextSibling===last && last.nextSibling===next &&
+       position(first,first.childNodes.length)===target && position(last,0)===target) {
+      const split=before.slice(0,end)+before.slice(end+1);
+      if(matches(split)){edge.rawLfReplaced=edge.rawLf;return split;}
+    }
+    // IME ending exactly at the next paragraph's start can leave that
+    // paragraph intact. Only its original adjoining BR qualifies.
+    if(retain && first.nextSibling===last && lineEnd(first)===previous &&
+       position(previous,0)===target && position(last,0)===target+1) {
+      const intact=before.slice(0,end)+'\n'+before.slice(end);
+      if(matches(intact))return intact;
+    }
+    return null;
+  }
   function embeds() {return [...editor.querySelectorAll('img,.pdf-attach')];}
   let inputIntent=null,stableLocation=null,postInput=null,navigationSerial=0;
   const locationSame=(a,b)=>a&&b&&a.anchor===b.anchor&&a.focus===b.focus;
@@ -85,8 +155,8 @@ window.createEditorDiagnostics = function (editor, api, context) {
     if(!intent.deleting && (intent.embeds.length!==actualEmbeds.length || intent.embeds.some((el,i)=>el!==actualEmbeds[i])))report('edit-contract-violation',{action:'attachment-order',inputType:intent.type,expectedImages:intent.embeds.length,actualImages:actualEmbeds.length,start:intent.start,end:intent.end});
     if(intent.breakBase!==null) {
       const candidates=[0,1,2].map(n=>intent.before.slice(0,intent.start)+'\n'.repeat(n)+intent.before.slice(intent.end));
-      if(!candidates.some(v=>equivalent(v,actual)))report('edit-contract-violation',{action:'linebreak-outside-range',inputType:intent.type,start:intent.start,end:intent.end,actualLength:actual.length});
-      if(actual===intent.before && structureStamp()===intent.beforeStructure)report('edit-contract-violation',{action:'linebreak-not-applied',inputType:intent.type,start:intent.start,end:intent.end});
+      if(!candidates.some((v,n)=>equivalent(v,actual) || joinedBefore(intent.edge,intent.before,intent.start,intent.end,'\n'.repeat(n),actual)!==null))report('edit-contract-violation',{action:'linebreak-outside-range',inputType:intent.type,start:intent.start,end:intent.end,actualLength:actual.length});
+      if(actual===intent.before && text()===intent.rawBefore && structureStamp()===intent.beforeStructure)report('edit-contract-violation',{action:'linebreak-not-applied',inputType:intent.type,start:intent.start,end:intent.end});
       const count=v=>(v.match(/[\uFFFC\uFFFD]/g)||[]).length;
       if(actualCaret && count(actual.slice(0,actualCaret.anchor))!==count(intent.before.slice(0,intent.start)))report('edit-contract-violation',{action:'linebreak-crossed-attachment',inputType:intent.type,start:intent.start,caret:actualCaret});
     }
@@ -98,12 +168,13 @@ window.createEditorDiagnostics = function (editor, api, context) {
   }
   function verifyInsertion(intent,actual,actualCaret,isComposing) {
     if(intent.expected===null)return true;
-    const contentOk=equivalent(intent.expected,actual) || (intent.alternate!==null && equivalent(intent.alternate,actual));
+    const contentOk=equivalent(intent.expected,actual) || (intent.alternate!==null && equivalent(intent.alternate,actual)) ||
+      joinedBefore(intent.edge,intent.before,intent.start,intent.end,intent.expected.slice(intent.start,intent.start+intent.dataLength),actual)!==null;
     if(!contentOk)report('edit-contract-violation',{action:'edit-location-or-content',inputType:intent.type,start:intent.start,end:intent.end,expectedLength:intent.expected.length,actualLength:actual.length,caret:actualCaret});
     // IME may select the composing syllable. Committed inserts must end exactly
     // after the inserted data, on the same side of every attachment.
     const end=intent.start+intent.dataLength;
-    const caretOk=isComposing || composition || !intent.dataLength || locationSame(actualCaret,{anchor:end,focus:end});
+    const caretOk=isComposing || composition || (!intent.dataLength && !intent.deleting) || locationSame(actualCaret,{anchor:end,focus:end});
     if(!caretOk)report('edit-contract-violation',{action:'insert-caret',inputType:intent.type,expectedPosition:end,caret:actualCaret});
     return contentOk && caretOk;
   }
@@ -115,7 +186,7 @@ window.createEditorDiagnostics = function (editor, api, context) {
     const start=Math.min(live.anchor,live.focus),end=Math.max(live.anchor,live.focus);
     const before=atoms(editor),head=before.slice(0,start)+value;
     const placeholder=before[end]==='\n' && trailingLinePlaceholder(text(),Math.min(s.anchor,s.focus),Math.max(s.anchor,s.focus));
-    const intent={type:'insertText',start,end,dataLength:value.length,expected:head+before.slice(end),alternate:placeholder?head+before.slice(end+1):null};
+    const intent={type:'insertText',start,end,before,edge:paragraphEdge(getSelection().getRangeAt(0)),dataLength:value.length,expected:head+before.slice(end),alternate:placeholder?head+before.slice(end+1):null};
     insert();
     const after=location(),ok=verifyInsertion(intent,atoms(editor),after,false);
     if(ok)watchCaret(after);
@@ -181,7 +252,7 @@ window.createEditorDiagnostics = function (editor, api, context) {
     let expected = null, alternate = null;
     const placeholder = trailingLinePlaceholder(before, start, end);
     if (composition && !composition.base && event.inputType === 'insertCompositionText' && start != null && end != null) {
-      composition.base = { text: before, start, end, placeholder };
+      composition.base = { text: before, start, end, placeholder, event };
     }
     if (start != null && end != null && before.length < 500000) {
       if (['insertText', 'insertCompositionText', 'insertFromComposition', 'insertReplacementText'].includes(event.inputType) && typeof event.data === 'string') {
@@ -194,15 +265,25 @@ window.createEditorDiagnostics = function (editor, api, context) {
     if(ranges.length===1){atomicStart=position(ranges[0].startContainer,ranges[0].startOffset);atomicEnd=position(ranges[0].endContainer,ranges[0].endOffset);}
     const inserting=['insertText','insertCompositionText','insertFromComposition','insertReplacementText'].includes(event.inputType);
     if(inserting && live && !composition && (atomicStart!==Math.min(live.anchor,live.focus) || atomicEnd!==Math.max(live.anchor,live.focus)))report('edit-contract-violation',{action:'browser-target-moved',inputType:event.inputType,expectedPosition:Math.min(live.anchor,live.focus),actualPosition:atomicStart,start:atomicStart,end:atomicEnd});
-    const atomicExpected=inserting && typeof event.data==='string' && atomicStart!==null && atomicEnd!==null ? atomicBefore.slice(0,atomicStart)+event.data+atomicBefore.slice(atomicEnd):null;
-    inputIntent={event,type:event.inputType,start:atomicStart,end:atomicEnd,expected:atomicExpected,alternate:placeholder && atomicExpected!==null?atomicBefore.slice(0,atomicStart)+event.data+atomicBefore.slice(atomicEnd+1):null,dataLength:event.data?.length||0,embeds:embeds(),deleting:event.inputType.startsWith('delete'),before:atomicBefore,breakBase:['insertParagraph','insertLineBreak'].includes(event.inputType)?atomicBefore.slice(0,atomicStart)+atomicBefore.slice(atomicEnd):null,beforeStructure:structureStamp()};
+    const edge=paragraphEdge(ranges.length===1?ranges[0]:getSelection()?.rangeCount?getSelection().getRangeAt(0):null);
+    const atomicData=inserting && typeof event.data==='string'?event.data:edge && event.inputType.startsWith('delete')?'':null;
+    const atomicExpected=atomicData!==null && atomicStart!==null && atomicEnd!==null ? atomicBefore.slice(0,atomicStart)+atomicData+atomicBefore.slice(atomicEnd):null;
+    inputIntent={event,edge,rawBefore:before,type:event.inputType,start:atomicStart,end:atomicEnd,expected:atomicExpected,alternate:placeholder && atomicExpected!==null?atomicBefore.slice(0,atomicStart)+event.data+atomicBefore.slice(atomicEnd+1):null,dataLength:event.data?.length||0,embeds:embeds(),deleting:event.inputType.startsWith('delete'),before:atomicBefore,breakBase:['insertParagraph','insertLineBreak'].includes(event.inputType)?atomicBefore.slice(0,atomicStart)+atomicBefore.slice(atomicEnd):null,beforeStructure:structureStamp()};
     if(atomicExpected!==null && atomicExpected!==atomicBefore && !event.isComposing && !composition){const token=inputIntent;setTimeout(()=>{if(inputIntent===token && !token.event.defaultPrevented && atoms(editor)===token.before)report('edit-contract-violation',{action:'edit-not-applied',inputType:token.type,start:token.start,end:token.end,expectedLength:token.expected.length,actualLength:token.before.length});},1200);}
     pending = { expected, alternate, beforeLength: before.length, start, end, inputType: event.inputType, event };
     note('beforeinput', { inputType: event.inputType, dataLength: event.data?.length || 0, start, end, placeholder, composing: event.isComposing });
   }, true);
   editor.addEventListener('input', event => {
     const after = text(), p = pending;
-    auditInput(inputIntent,event);inputIntent=null;
+    const intent=inputIntent;
+    auditInput(intent,event);inputIntent=null;
+    if(intent?.edge?.rawLfReplaced && p?.expected!=null && p.event===intent.event) {
+      const at=p.expected.length-intent.rawBefore.length+p.end;
+      if(p.expected[at]==='\n') {
+        p.alternate=p.expected.slice(0,at)+p.expected.slice(at+1);
+        if(composition?.base?.event===p.event)composition.base.rawLfReplaced=true;
+      }
+    }
     note('input', { inputType: event.inputType, length: after.length, composing: event.isComposing });
     if (!actionDepth && p && !p.event.defaultPrevented && p.expected !== null && !equivalent(p.expected, after) && (p.alternate === null || !equivalent(p.alternate, after))) {
       report('input-mismatch', { inputType: p.inputType, beforeLength: p.beforeLength, expectedLength: p.expected.length, actualLength: after.length, start: p.start, end: p.end, caret: caret(), composing: event.isComposing });
@@ -218,7 +299,7 @@ window.createEditorDiagnostics = function (editor, api, context) {
     const base = composition?.base;
     if (base && typeof event.data === 'string') {
       const expected = base.text.slice(0, base.start) + event.data + base.text.slice(base.end);
-      const alternate = base.placeholder ? base.text.slice(0, base.start) + event.data + base.text.slice(base.end + 1) : null;
+      const alternate = (base.placeholder || base.rawLfReplaced) ? base.text.slice(0, base.start) + event.data + base.text.slice(base.end + 1) : null;
       const actual = text();
       if (!equivalent(expected, actual) && (alternate === null || !equivalent(alternate, actual))) report('composition-mismatch', { beforeLength: base.text.length, expectedLength: expected.length, actualLength: actual.length, start: base.start, end: base.end, caret: caret() });
     }
@@ -278,5 +359,5 @@ window.createEditorDiagnostics = function (editor, api, context) {
   window.addEventListener('error',()=>report('runtime-error',{action:'window-error'}));
   window.addEventListener('unhandledrejection',()=>report('runtime-error',{action:'unhandled-rejection'}));
   accept();
-  return { note, report, accept, allow, action, checkedInsertion, model:{text:()=>atoms(editor),atoms,position,caret:location,placeholder:()=>{const p=caret();return Boolean(p&&trailingLinePlaceholder(text(),Math.min(p.anchor,p.focus),Math.max(p.anchor,p.focus)));}} };
+  return { note, report, accept, allow, action, checkedInsertion, model:{text:()=>atoms(editor),atoms,position,lineEnd,paragraphEdge,joinedBefore,caret:location,placeholder:()=>{const p=caret();return Boolean(p&&trailingLinePlaceholder(text(),Math.min(p.anchor,p.focus),Math.max(p.anchor,p.focus)));}} };
 };

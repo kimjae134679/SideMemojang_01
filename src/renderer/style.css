@@ -3821,8 +3821,15 @@ body.is-resizing-panel:has(#app[data-position='right']),body.is-resizing-panel:h
 #app.dark-theme .brand-lockup .app-icon {background:color-mix(in srgb,var(--memo-strong) 68%,var(--night-raised)) !important;color:#f2f4f7 !important;}
 #app.dark-theme .format-actions button:is(.format-active,[aria-pressed="true"]) {background:var(--night-raised) !important;color:#f2f4f7 !important;outline-color:var(--memo-strong) !important;}
 
-#app .editor-footer .font-size-select {background:color-mix(in srgb,var(--memo-strong) 14%,#f6f7f7);border-color:color-mix(in srgb,var(--memo-strong) 48%,#d7dcdf);}
-#app.dark-theme .editor-footer .font-size-select {background:var(--night-raised);border-color:var(--memo-strong);color:#f2f4f7;color-scheme:dark;}
+/* The input covers only the native select's label; its arrow and popup
+   stay native. The combined control occupies the previous 74 x 28px. */
+.font-size-control {display:inline-flex;position:relative;flex:0 0 74px;width:74px;height:28px;border-radius:9px;}
+#fontSizeInput {position:absolute;inset:1px auto 1px 1px;z-index:1;width:53px;padding:0 4px;box-sizing:border-box;
+  border:none;border-radius:8px 0 0 8px;outline:none;color:#52525b;font-size:11px;font-weight:800;user-select:text;}
+#fontSizeInput::placeholder {color:inherit;opacity:1;}
+.font-size-control:focus-within {outline:2px solid var(--memo-strong);outline-offset:-1px;}
+#app .editor-footer :is(.font-size-select,#fontSizeInput) {background:color-mix(in srgb,var(--memo-strong) 14%,#f6f7f7);border-color:color-mix(in srgb,var(--memo-strong) 48%,#d7dcdf);}
+#app.dark-theme .editor-footer :is(.font-size-select,#fontSizeInput) {background:var(--night-raised);border-color:var(--memo-strong);color:#f2f4f7;color-scheme:dark;}
 
 /* The move strip already provides clearance under the toolbar. */
 #app.expanded .workspace {padding-bottom:1px !important;}

@@ -51,17 +51,20 @@
 
         <footer class="editor-footer">
           <div class="format-actions">
-            <select id="fontSizeSelect" class="font-size-select" title="글자 크기 (Alt+Shift+0 기본 / 1:24 / 2:20 / 3:18 / 4:16 / 5:14 / 6:12 / 7:10 / 8:9 / 9:8pt)">
-              <option value="">pt</option>
-              <option value="8">8pt</option>
-              <option value="10">10pt</option>
-              <option value="12">12pt</option>
-              <option value="14">14pt</option>
-              <option value="16">16pt</option>
-              <option value="18">18pt</option>
-              <option value="20">20pt</option>
-              <option value="24">24pt</option>
-            </select>
+            <span class="font-size-control" title="글자 크기 (6~96pt 직접 입력 / Alt+Shift+0 기본 / 1:24 / 2:20 / 3:18 / 4:16 / 5:14 / 6:12 / 7:10 / 8:9 / 9:8pt)">
+              <input id="fontSizeInput" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="글자 크기 직접 입력 (6~96pt)" placeholder="pt" />
+              <select id="fontSizeSelect" class="font-size-select" aria-label="글자 크기 목록">
+                <option value="">pt</option>
+                <option value="8">8pt</option>
+                <option value="10">10pt</option>
+                <option value="12">12pt</option>
+                <option value="14">14pt</option>
+                <option value="16">16pt</option>
+                <option value="18">18pt</option>
+                <option value="20">20pt</option>
+                <option value="24">24pt</option>
+              </select>
+            </span>
             <span class="format-divider"></span>
             <button id="boldButton" title="굵게 (Ctrl+B)"><span class="format-glyph"><strong>B</strong></span></button>
             <button id="italicButton" title="기울임 (Ctrl+I)"><span class="format-glyph"><em>I</em></span></button>

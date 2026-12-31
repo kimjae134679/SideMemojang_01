@@ -26,6 +26,21 @@ window.createEditorImeGuard = function(editor, diagnostics, context) {
     const a=point(start,false),b=point(end,true);if(!a||!b)return null;
     try{const r=document.createRange();r.setStart(...a);r.setEnd(...b);return r;}catch(_){return null;}
   }
+  // Windows IME can immediately reselect the just-committed syllable,
+  // delete it and insert its replacement. This is neither a user Backspace
+  // nor a drifting caret. Only yield to the exact live AND native target.
+  function replacingCommit(event,item) {
+    if(event.inputType!=='deleteContentBackward' || !item.base || !item.commit ||
+       item.keySerial!==editKeys || item.navigated || item.serial!==intentSerial ||
+       item.memoId!==context().memoId || item.epoch!==context().epoch)return false;
+    const ranges=event.getTargetRanges?.(),caret=model.caret();
+    if(ranges?.length!==1 || !caret || caret.anchor===caret.focus)return false;
+    const {before,start,end,original}=item.base,actual=model.text();
+    const a=Math.min(caret.anchor,caret.focus),b=Math.max(caret.anchor,caret.focus);
+    if(a<start || b!==start+item.commit.length || model.position(ranges[0].startContainer,ranges[0].startOffset)!==a ||
+       model.position(ranges[0].endContainer,ranges[0].endOffset)!==b)return false;
+    return [before,original].some(text=>text!=null && equivalent(actual,text.slice(0,start)+item.commit+text.slice(end)));
+  }
   function finish() {
     let item=ended;ended=null;
     if(item?.chain?.base && item.chain.commits.length>1 && !item.navigated && item.serial===intentSerial)item={...item,base:item.chain.base,commit:item.chain.commits.join(''),updates:item.chain.updates,chainDrift:item.chain.drift,linebreakLoss:item.chain.linebreakLoss};
@@ -84,6 +99,7 @@ window.createEditorImeGuard = function(editor, diagnostics, context) {
     if(!session) {
       if(!ended || /Composition/.test(event.inputType))return;
       if(event.inputType==='insertText' && event.data===ended.commit && ended.keySerial===editKeys)return;
+      if(replacingCommit(event,ended)){ended=null;return;}
       const commands={insertText:'insertText',insertParagraph:'insertParagraph',insertLineBreak:'insertLineBreak',deleteContentBackward:'delete',deleteContentForward:'forwardDelete'};
       const command=commands[event.inputType];
       if(ended.navigated || ended.serial!==intentSerial || !command || !event.cancelable){ended=null;return;}
@@ -101,7 +117,8 @@ window.createEditorImeGuard = function(editor, diagnostics, context) {
     if(!session.base){
       if(session.entry && (start!==Math.min(session.entry.anchor,session.entry.focus) || end!==Math.max(session.entry.anchor,session.entry.focus)))diagnostics.report('ime-range-drift',{action:'initial-range',expectedPosition:Math.min(session.entry.anchor,session.entry.focus),actualPosition:start,start,end});
       const original=model.text(),placeholder=model.placeholder() && start===end && original[start]==='\n';
-      session.base={before:placeholder?original.slice(0,start)+original.slice(start+1):original,original:placeholder?original:null,start,end};
+      const edge=model.paragraphEdge(ranges.length===1?ranges[0]:getSelection()?.rangeCount?getSelection().getRangeAt(0):null);
+      session.base={edge,before:placeholder?original.slice(0,start)+original.slice(start+1):original,original:placeholder?original:null,start,end};
       if(!session.chain.base)session.chain.base=session.base;
     }
     else if(!session.navigated) {
@@ -117,7 +134,12 @@ window.createEditorImeGuard = function(editor, diagnostics, context) {
     const item=session;if(!item?.base || !event.isComposing || item.navigated)return;
     const value=item.updates.at(-1);if(typeof value!=='string')return;
     const expected=item.base.before.slice(0,item.base.start)+value+item.base.before.slice(item.base.end),actual=model.text(),original=item.base.original;
-    if(!equivalent(expected,actual) && !(original && equivalent(original.slice(0,item.base.start)+value+original.slice(item.base.end),actual)))diagnostics.report('ime-range-drift',{action:'preedit-result',start:item.base.start,end:item.base.end,expectedLength:expected.length,actualLength:actual.length,caret:model.caret(),generation:item.generation});
+    if(equivalent(expected,actual) || (original && equivalent(original.slice(0,item.base.start)+value+original.slice(item.base.end),actual)))return;
+    const joined=model.joinedBefore(item.base.edge,item.base.before,item.base.start,item.base.end,value,actual);
+    // Rebase only a verified redundant paragraph marker. Never touch the
+    // composing node or move the caret while the IME still owns its range.
+    if(joined!==null){item.base.before=joined;item.base.edge=null;return;}
+    diagnostics.report('ime-range-drift',{action:'preedit-result',start:item.base.start,end:item.base.end,expectedLength:expected.length,actualLength:actual.length,caret:model.caret(),generation:item.generation});
   },true);
   editor.addEventListener('compositionend',event=>{
     if(session){session.chain.commits.push(typeof event.data==='string'?event.data:'');ended={...session,commit:event.data,keySerial:editKeys};}session=null;diagnostics.note('ime-transaction-end',{generation,dataLength:event.data?.length||0});

@@ -338,7 +338,7 @@ document.getElementById('refreshEditorLogs').addEventListener('click', refreshEd
 document.getElementById('copyEditorLogs').addEventListener('click', async () => {
   await refreshEditorLogs();
   try {
-    await navigator.clipboard.writeText('===== COPY LOG START =====\nSideMemojang v' + (state?.appVersion || '1.2.3') + ' 입력 진단\n' + JSON.stringify(editorLogs, null, 2) + '\n===== COPY LOG END =====');
+    await navigator.clipboard.writeText('===== COPY LOG START =====\nSideMemojang v' + (state?.appVersion || '1.2.4') + ' 입력 진단\n' + JSON.stringify(editorLogs, null, 2) + '\n===== COPY LOG END =====');
     editorLogStatus.textContent = '로그를 복사했습니다.';
   } catch (_) { editorLogStatus.textContent = '클립보드에 복사하지 못했습니다.'; }
 });

@@ -33,7 +33,7 @@
     "runAfterFinish": true,
     "packElevateHelper": false,
     "include": "safe-close.nsh",
-    "artifactName": "side-memojang-setup-1.2.3.exe",
+    "artifactName": "side-memojang-setup-1.2.4.exe",
     "installerIcon": "icon.ico",
     "uninstallerIcon": "icon.ico",
     "installerLanguages": [
